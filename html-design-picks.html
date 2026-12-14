@@ -105,8 +105,8 @@
     <label class="ds-only">地域 <select id="fOrigin"><option value="">すべて</option><option value="JP">日本</option><option value="global">海外</option></select></label>
     <input type="search" id="fText" placeholder="名前・説明で検索">
     <label class="ds-only"><input type="checkbox" id="thumbs"> 実サイトの画像に切り替え</label>
-    <button class="tool" id="exportJson">結果を JSON で保存</button>
-    <button class="tool" id="copyMd">結果を Markdown でコピー</button>
+    <button class="tool" id="exportJson" title="判定結果と、Claude への依頼文を含む JSON を保存します">結果を JSON で保存</button>
+    <button class="tool" id="copyMd" title="Claude Code にそのまま貼ると、判定結果からデザインルールのグローバルスキル（~/.claude/skills/html-design）を作成・更新します">結果を Markdown でコピー</button>
     <button class="tool" id="importBtn">結果を読み込む</button>
     <input type="file" id="importFile" accept="application/json" hidden>
     <div class="progress" id="progress"></div>
@@ -1859,27 +1859,100 @@ document.addEventListener("keydown", (e) => {
   if (e.key in map) setStatus(el, map[e.key]);
 });
 
+// ── 書き出し：そのまま Claude に渡すと、判定結果からグローバルスキルを作る（更新する）依頼文になる ──
+const SKILL_PATH = "~/.claude/skills/html-design/SKILL.md";
+const TOKEN_KEYS = ["mode", "bg", "surface", "surface2", "text", "muted", "border", "accent", "accentText", "palette",
+  "fontBody", "fontHeading", "fontMono", "googleFonts", "baseSize", "lineHeight", "headingWeight", "headingTracking",
+  "headingScale", "radius", "buttonShape", "buttonStyle", "shadow", "density", "borderWidth", "headerStyle", "decoration", "source"];
+const CLAUDE_TASK = `# Claude への依頼：HTML デザインのルールをグローバルスキルに反映して
+
+以下は、私が html-design-picks.html（HTML デザイン候補の見本集）で下した「採用・保留・不採用」の判定と、各候補のデザイントークン・メモです。
+これを読み取り、今後 HTML を作るときに Claude が自動で従うデザインルールを、Claude Code のグローバルスキル \`${SKILL_PATH}\` として書いてください。私への確認は不要です（判断に迷う点は、スキル内に「保留中の論点」として残してください）。
+
+## 進め方
+1. \`${SKILL_PATH}\` がすでにあれば読み、今回の判定とマージする。矛盾したら今回の判定を優先し、以前の採用が今回は不採用になったものはルールから外す。
+2. **採用** の候補とメモから共通する傾向を抜き出し、具体的な値のルールにする（配色、書体と大きさ、行間、見出しの太さと比率、角丸、余白の密度、影、罫線、ボタンの形）。
+   - まず全体に共通するルールを書き、その後に型（解説レポート、スライド、ダッシュボードなど）ごとの差分を書く。採用がない型は共通ルールに従うと書く。
+   - 「〇〇風」とサイト名で指示するのではなく、値（色コード、px、比率）で書く。参考にした候補名は出典として添える程度にする。
+   - メモは私の好き嫌いの理由なので、トークンより優先して解釈する。
+3. **不採用** の候補から「避けること」をまとめる（不採用に共通するスタイルタグ・トークンの傾向やメモ）。
+4. **保留** はルールにせず、「迷っている案」として短く残す。
+5. **動き** は、採用したものだけを「使ってよい動き」として、向く場面・注意点・実装の要点（CSS。`.md` は見本用のスコープなので外して読む）付きで書く。不採用の動きは使わない。動きはすべて prefers-reduced-motion で止めるか弱める。
+6. SKILL.md の frontmatter は \`name: html-design\`、description は「HTML ファイル・ページ・レポート・スライド・ダッシュボード・試作などを作る、またはデザインするときに使う」趣旨にする。
+7. 本文の最後に、元の判定データ（採用・不採用の候補名とメモ）を短い一覧で残す。次回の更新でマージに使う。
+8. 書き終えたら、スキルのパスと、前回からの主な変更点を短く報告する。
+
+HTML の保存先など、CLAUDE.md にすでにある指示はスキルに重複して書かない。
+`;
 function results() {
-  return [...ITEMS, ...MOTION.ITEMS].filter((it) => picks[keyOf(it)]).map((it) => ({
-    type: it.type, ...(it.cat ? { category: it.cat } : {}), name: it.name, url: it.url,
-    status: picks[keyOf(it)].status || null, memo: picks[keyOf(it)].memo || ""
-  }));
+  return [...ITEMS, ...MOTION.ITEMS].filter((it) => picks[keyOf(it)]).map((it) => {
+    const p = picks[keyOf(it)];
+    const base = { type: it.type, ...(it.cat ? { category: it.cat } : {}), name: it.name, url: it.url,
+      status: p.status || null, memo: p.memo || "", summary: it.summary };
+    if (it.type === "motion")
+      return { ...base, level: it.level, impl: it.impl, use: it.use, caution: it.caution, css: it.css || "" };
+    const tokens = Object.fromEntries(TOKEN_KEYS.filter((k) => it.tokens?.[k] !== undefined).map((k) => [k, it.tokens[k]]));
+    return { ...base, origin: it.origin, style_tags: it.style_tags || [], strengths: it.strengths || [], tokens };
+  });
 }
-$("exportJson").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), picks: results() }, null, 2)], { type: "application/json" });
-  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "html-design-picks.json"; a.click();
-});
-$("copyMd").addEventListener("click", async () => {
-  const r = results(); let md = "# HTML デザイン候補の判定結果\n";
+// 採用と不採用で、スタイルタグやトークンの値がどう偏っているかを数える（Claude が傾向を読む手がかり）
+function tendencies(r) {
+  const design = r.filter((x) => x.type !== "motion");
+  const count = (rows, f) => { const c = {}; for (const x of rows) for (const v of [].concat(f(x) ?? [])) c[v] = (c[v] || 0) + 1;
+    return Object.entries(c).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}×${n}`).join(", ") || "—"; };
+  const lines = [];
+  for (const s of ["adopt", "reject"]) {
+    const rows = design.filter((x) => x.status === s); if (!rows.length) continue;
+    lines.push(`### ${STATUS_LABEL[s]}（${rows.length} 件）`, `- スタイルタグ: ${count(rows, (x) => x.style_tags)}`);
+    for (const k of ["mode", "density", "radius", "shadow", "buttonShape", "buttonStyle", "headingWeight", "headerStyle", "decoration"])
+      lines.push(`- ${k}: ${count(rows, (x) => x.tokens[k])}`);
+  }
+  return lines.join("\n");
+}
+const fmtTokens = (t) => [
+  `${t.mode} / 背景 ${t.bg} / 面 ${t.surface}・${t.surface2} / 文字 ${t.text}・補助 ${t.muted} / 罫線 ${t.border} / アクセント ${t.accent}（上の文字 ${t.accentText}）`,
+  `パレット ${(t.palette || []).join(" ")}`,
+  `本文 ${t.fontBody} / 見出し ${t.fontHeading} / 等幅 ${t.fontMono}${t.googleFonts?.length ? " / Google Fonts: " + t.googleFonts.join(", ") : ""}`,
+  `本文 ${t.baseSize}px・行間 ${t.lineHeight} / 見出し 太さ ${t.headingWeight}・字間 ${t.headingTracking}em・比率 ${t.headingScale}`,
+  `角丸 ${t.radius}px / ボタン ${t.buttonShape}・${t.buttonStyle} / 影 ${t.shadow} / 密度 ${t.density} / 罫線 ${t.borderWidth}px / ヘッダー ${t.headerStyle} / 装飾 ${t.decoration}（${t.source === "measured" ? "実測" : "近似"}）`
+].map((s) => `  - ${s}`).join("\n");
+function itemMd(x) {
+  const memo = x.memo ? `  - **メモ: ${x.memo.replace(/\n/g, " ")}**\n` : "";
+  if (x.status === "reject")
+    return `- ${x.name}${x.style_tags ? `（${x.style_tags.join(", ")}）` : ""} — ${x.summary}\n${memo}`;
+  if (x.type === "motion")
+    return `- ${x.name}（${x.level}・${x.impl}）— ${x.summary}\n  - 向く場面: ${x.use.join("、")} / 注意: ${x.caution}\n${memo}` +
+      (x.status === "adopt" && x.css ? `  - CSS: \`${x.css.replace(/`/g, "'")}\`\n` : "");
+  return `- ${x.name}（${x.origin === "JP" ? "日本" : "海外"}・${x.style_tags.join(", ")}）— ${x.summary}\n${memo}` +
+    `  - 長所: ${x.strengths.join(" / ")}\n${fmtTokens(x.tokens)}\n`;
+}
+function claudeMarkdown(r) {
+  let md = CLAUDE_TASK + `\n---\n\n# 判定データ（${new Date().toLocaleDateString("sv")} 書き出し）\n\n## 傾向の集計（デザイン）\n${tendencies(r)}\n`;
   const groups = [...Object.entries(TYPE_LABEL).map(([t, l]) => [l, (x) => x.type === t]),
     ...Object.entries(MOTION.CATS).map(([c, l]) => ["動き：" + l, (x) => x.type === "motion" && x.category === c])];
   for (const [label, match] of groups) {
     const rows = r.filter(match); if (!rows.length) continue;
     md += `\n## ${label}\n`;
-    for (const s of ["adopt", "hold", "reject"]) for (const x of rows.filter((x) => x.status === s))
-      md += `- [${STATUS_LABEL[s]}] ${x.name} — ${x.url}${x.memo ? "\n  - メモ: " + x.memo.replace(/\n/g, " ") : ""}\n`;
+    for (const s of ["adopt", "hold", "reject"]) {
+      const sub = rows.filter((x) => x.status === s); if (!sub.length) continue;
+      md += `\n### ${STATUS_LABEL[s]}\n` + sub.map(itemMd).join("");
+    }
+    const memoOnly = rows.filter((x) => !x.status);
+    if (memoOnly.length) md += `\n### 未判定（メモのみ）\n` + memoOnly.map(itemMd).join("");
   }
-  await navigator.clipboard.writeText(md); toast("Markdown をコピーしました");
+  return md;
+}
+$("exportJson").addEventListener("click", () => {
+  const r = results();
+  const data = { instructions_for_claude: CLAUDE_TASK, exported_at: new Date().toISOString(), tendencies: tendencies(r), picks: r };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "html-design-picks.json"; a.click();
+});
+$("copyMd").addEventListener("click", async () => {
+  const r = results();
+  if (!r.length) { toast("まだ判定がありません"); return; }
+  await navigator.clipboard.writeText(claudeMarkdown(r));
+  toast("コピーしました。Claude Code に貼るとスキルになります");
 });
 $("importBtn").addEventListener("click", () => $("importFile").click());
 $("importFile").addEventListener("change", async (e) => {
