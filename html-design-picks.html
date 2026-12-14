@@ -34,7 +34,7 @@
   .tabs button[aria-pressed="true"] { background: var(--text); color: #fff; border-color: var(--text); }
   .tabs .n { opacity: .6; margin-left: 4px; font-size: 12px; }
   .row2 { max-width: 1440px; margin: 0 auto; padding: 0 20px 10px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 13px; }
-  .row2 select, .row2 input[type=search] { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+  .row2 select, .row2 input[type=search], .row2 input[type=text] { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
   .progress { margin-left: auto; display: flex; gap: 10px; color: var(--muted); }
   .progress b { color: var(--text); }
   .tool { border: 1px solid var(--line); background: var(--surface); border-radius: 6px; padding: 4px 10px; font: inherit; font-size: 13px; cursor: pointer; }
@@ -107,8 +107,9 @@
     <label class="ds-only">地域 <select id="fOrigin"><option value="">すべて</option><option value="JP">日本</option><option value="global">海外</option></select></label>
     <input type="search" id="fText" placeholder="名前・説明で検索">
     <label class="ds-only"><input type="checkbox" id="thumbs"> 実サイトの画像に切り替え</label>
+    <label title="書き出した依頼文で Claude が作るスキルの名前。~/.claude/skills/<スキル名>/SKILL.md になります（半角英小文字・数字・ハイフン）">スキル名 <input type="text" id="skillName" value="html-design" spellcheck="false" autocomplete="off" maxlength="64" size="14"></label>
     <button class="tool" id="exportJson" title="判定結果と、Claude への依頼文を含む JSON を保存します">結果を JSON で保存</button>
-    <button class="tool" id="copyMd" title="Claude Code にそのまま貼ると、判定結果からデザインルールのグローバルスキル（~/.claude/skills/html-design）を作成・更新します">結果を Markdown でコピー</button>
+    <button class="tool" id="copyMd" title="Claude Code にそのまま貼ると、判定結果からデザインルールのグローバルスキル（~/.claude/skills/<スキル名>）を作成・更新します">結果を Markdown でコピー</button>
     <button class="tool" id="importBtn">結果を読み込む</button>
     <input type="file" id="importFile" accept="application/json" hidden>
     <div class="progress" id="progress"></div>
@@ -1873,29 +1874,34 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ── 書き出し：そのまま Claude に渡すと、判定結果からグローバルスキルを作る（更新する）依頼文になる ──
-const SKILL_PATH = "~/.claude/skills/html-design/SKILL.md";
 const TOKEN_KEYS = ["mode", "bg", "surface", "surface2", "text", "muted", "border", "accent", "accentText", "palette",
   "fontBody", "fontHeading", "fontMono", "googleFonts", "baseSize", "lineHeight", "headingWeight", "headingTracking",
   "headingScale", "radius", "buttonShape", "buttonStyle", "shadow", "density", "borderWidth", "headerStyle", "decoration", "source"];
-const CLAUDE_TASK = `# Claude への依頼：HTML デザインのルールをグローバルスキルに反映して
+const claudeTask = (name, path = `~/.claude/skills/${name}/SKILL.md`) => `# Claude への依頼：HTML デザインのルールをスキルにして
 
-以下は、私が html-design-picks.html（HTML デザイン候補の見本集）で下した「採用・保留・不採用」の判定と、各候補のデザイントークン・メモです。
-これを読み取り、今後 HTML を作るときに Claude が自動で従うデザインルールを、Claude Code のグローバルスキル \`${SKILL_PATH}\` として書いてください。私への確認は不要です（判断に迷う点は、スキル内に「保留中の論点」として残してください）。
+この文章だけで完結しています。元の見本集（HTML）や、書き出した人の PC にあるファイルは参照できなくても構いません。
+下の「判定データ」は、HTML デザイン候補の見本集で、貼り付けた人（以下「私」）が下した「採用・保留・不採用」の判定と、各候補のデザイントークン（色・書体・サイズ・角丸など）・説明・メモです。
+これを読み取り、今後 HTML を作るときに Claude が自動で従うデザインルールを、スキル「${name}」として書いてください。私への確認は不要です（判断に迷う点は、スキル内に「保留中の論点」として残してください）。
+
+## 書き出し先
+- ファイルを書ける環境（Claude Code など）なら、\`${path}\` に書く。プロジェクトだけで使いたいと私が言った場合は、プロジェクトの \`.claude/skills/${name}/SKILL.md\` に書く。
+- ファイルを書けない環境（claude.ai のチャットなど）なら、SKILL.md の全文を 1 つのコードブロックで出力し、保存先（上のパス、または claude.ai の「スキル」へのアップロード）を一言添える。
 
 ## 進め方
-1. \`${SKILL_PATH}\` がすでにあれば読み、今回の判定とマージする。矛盾したら今回の判定を優先し、以前の採用が今回は不採用になったものはルールから外す。
+1. 同じ名前のスキルがすでにあれば読み、今回の判定とマージする。矛盾したら今回の判定を優先し、以前の採用が今回は不採用になったものはルールから外す。
 2. **採用** の候補とメモから共通する傾向を抜き出し、具体的な値のルールにする（配色、書体と大きさ、行間、見出しの太さと比率、角丸、余白の密度、影、罫線、ボタンの形）。
    - まず全体に共通するルールを書き、その後に型（解説レポート、スライド、ダッシュボードなど）ごとの差分を書く。採用がない型は共通ルールに従うと書く。
    - 「〇〇風」とサイト名で指示するのではなく、値（色コード、px、比率）で書く。参考にした候補名は出典として添える程度にする。
+   - トークンには「実測」（公式の CSS などから取った値）と「近似」（推定値）がある。近似の値は目安として扱う。
+   - 書体は、手元にないと使えない有料・独自の書体を指定しない。同系統で無料の書体（Google Fonts など）と、OS 標準の和文書体を含むフォールバックに置き換えて書く。
    - メモは私の好き嫌いの理由なので、トークンより優先して解釈する。
 3. **不採用** の候補から「避けること」をまとめる（不採用に共通するスタイルタグ・トークンの傾向やメモ）。
 4. **保留** はルールにせず、「迷っている案」として短く残す。
-5. **動き** は、採用したものだけを「使ってよい動き」として、向く場面・注意点・実装の要点（CSS。\`.md\` は見本用のスコープなので外して読む）付きで書く。不採用の動きは使わない。動きはすべて prefers-reduced-motion で止めるか弱める。
-6. SKILL.md の frontmatter は \`name: html-design\`、description は「HTML ファイル・ページ・レポート・スライド・ダッシュボード・試作などを作る、またはデザインするときに使う」趣旨にする。
+5. **動き** は、採用したものだけを「使ってよい動き」として、向く場面・注意点・実装の要点付きで書く。CSS は見本から抜き出したもので、\`.md\` は見本用の囲み、\`.in\` などの状態クラスは JS（IntersectionObserver など）で付ける前提なので、その部分は実装の要点として補う。不採用の動きは使わない。動きはすべて prefers-reduced-motion で止めるか弱める。
+6. SKILL.md の frontmatter は \`name: ${name}\`、description は「HTML ファイル・ページ・レポート・スライド・ダッシュボード・試作などを作る、またはデザインするときに使う」趣旨にする。
 7. 本文の最後に、元の判定データ（採用・不採用の候補名とメモ）を短い一覧で残す。次回の更新でマージに使う。
-8. 書き終えたら、スキルのパスと、前回からの主な変更点を短く報告する。
-
-HTML の保存先など、CLAUDE.md にすでにある指示はスキルに重複して書かない。
+8. すでにある CLAUDE.md や他のスキルの指示（保存先、言語など）とは重複させず、矛盾する場合はそちらを優先する。
+9. 書き終えたら、スキルの保存先と、前回からの主な変更点を短く報告する。
 `;
 function results() {
   return [...ITEMS, ...MOTION.ITEMS].filter((it) => picks[keyOf(it)]).map((it) => {
@@ -1932,15 +1938,15 @@ const fmtTokens = (t) => [
 function itemMd(x) {
   const memo = x.memo ? `  - **メモ: ${x.memo.replace(/\n/g, " ")}**\n` : "";
   if (x.status === "reject")
-    return `- ${x.name}${x.style_tags ? `（${x.style_tags.join(", ")}）` : ""} — ${x.summary}\n${memo}`;
+    return `- ${x.name}${x.style_tags ? `（${x.style_tags.join(", ")}）` : ""} — ${x.summary}${x.type === "motion" ? "" : `（${x.url}）`}\n${memo}`;
   if (x.type === "motion")
     return `- ${x.name}（${x.level}・${x.impl}）— ${x.summary}\n  - 向く場面: ${x.use.join("、")} / 注意: ${x.caution}\n${memo}` +
       (x.status === "adopt" && x.css ? `  - CSS: \`${x.css.replace(/`/g, "'")}\`\n` : "");
-  return `- ${x.name}（${x.origin === "JP" ? "日本" : "海外"}・${x.style_tags.join(", ")}）— ${x.summary}\n${memo}` +
+  return `- ${x.name}（${x.origin === "JP" ? "日本" : "海外"}・${x.style_tags.join(", ")}）— ${x.summary}\n  - URL: ${x.url}\n${memo}` +
     `  - 長所: ${x.strengths.join(" / ")}\n${fmtTokens(x.tokens)}\n`;
 }
-function claudeMarkdown(r) {
-  let md = CLAUDE_TASK + `\n---\n\n# 判定データ（${new Date().toLocaleDateString("sv")} 書き出し）\n\n## 傾向の集計（デザイン）\n${tendencies(r)}\n`;
+function claudeMarkdown(r, name) {
+  let md = claudeTask(name) + `\n---\n\n# 判定データ（${new Date().toLocaleDateString("sv")} 書き出し）\n\n## 傾向の集計（デザイン）\n${tendencies(r)}\n`;
   const groups = [...Object.entries(TYPE_LABEL).map(([t, l]) => [l, (x) => x.type === t]),
     ...Object.entries(MOTION.CATS).map(([c, l]) => ["動き：" + l, (x) => x.type === "motion" && x.category === c])];
   for (const [label, match] of groups) {
@@ -1955,16 +1961,29 @@ function claudeMarkdown(r) {
   }
   return md;
 }
+// スキル名は Claude Code の規則（半角英小文字・数字・ハイフン、64 文字まで）にそろえ、このブラウザに覚えておく
+const SKILL_STORE = "html-design-picks-skill-name";
+$("skillName").value = localStorage.getItem(SKILL_STORE) || "html-design";
+function skillName() {
+  const el = $("skillName");
+  const name = el.value.trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/[^a-z0-9-]/g, "").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 64);
+  if (!name) { toast("スキル名を半角英小文字・数字・ハイフンで入れてください"); el.focus(); return null; }
+  el.value = name; localStorage.setItem(SKILL_STORE, name);
+  return name;
+}
+$("skillName").addEventListener("change", skillName);
 $("exportJson").addEventListener("click", () => {
+  const name = skillName(); if (!name) return;
   const r = results();
-  const data = { instructions_for_claude: CLAUDE_TASK, exported_at: new Date().toISOString(), tendencies: tendencies(r), picks: r };
+  const data = { skill_name: name, instructions_for_claude: claudeTask(name), exported_at: new Date().toISOString(), tendencies: tendencies(r), picks: r };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "html-design-picks.json"; a.click();
 });
 $("copyMd").addEventListener("click", async () => {
   const r = results();
   if (!r.length) { toast("まだ判定がありません"); return; }
-  await navigator.clipboard.writeText(claudeMarkdown(r));
+  const name = skillName(); if (!name) return;
+  await navigator.clipboard.writeText(claudeMarkdown(r, name));
   toast("コピーしました。Claude Code に貼るとスキルになります");
 });
 $("importBtn").addEventListener("click", () => $("importFile").click());
