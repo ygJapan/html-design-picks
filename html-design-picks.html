@@ -52,6 +52,8 @@
   dialog.zoom .pvbox { width: min(94vw, calc(88vh * 1.6)); cursor: zoom-out; border-radius: 8px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
   dialog.zoom .cap { color: #fff; font-size: 13px; margin-top: 8px; text-align: center; }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column; transition: border-color .15s; }
+  /* 画面外のカードはレイアウト・描画を後回しにする（410 枚の見本を毎回全部レイアウトすると数秒かかる） */
+  #grid > .card { content-visibility: auto; contain-intrinsic-size: auto 560px; }
   .card[data-status="adopt"] { border-color: var(--adopt); box-shadow: inset 0 0 0 1px var(--adopt); }
   .card[data-status="hold"] { border-color: var(--hold); }
   .card[data-status="reject"] { opacity: .55; }
@@ -1765,7 +1767,7 @@ function card(it) {
     it.license ? "ライセンス: " + it.license : null].filter(Boolean).map(esc).join(" · ");
   return `<article class="card" data-key="${esc(keyOf(it))}" data-status="${p.status || ""}" tabindex="0">
     <button class="pvbox" type="button" aria-label="${esc(it.name)} の見本を拡大">
-      ${showThumb ? `<img class="shot" loading="lazy" alt="" src="${thumbUrl(it.url)}">` : preview(it)}
+      ${showThumb ? `<img class="shot" loading="lazy" alt="" src="${thumbUrl(it.url)}">` : ""}
     </button>
     <div class="body">
       <div class="title"><a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.name)}</a><span class="badge">${esc(TYPE_LABEL[it.type])}</span></div>
@@ -1779,12 +1781,23 @@ function card(it) {
   </article>`;
 }
 
+// 見本の中身は、カードが画面に近づいてから作る（410 枚分を最初に全部作ると DOM が約 3.6 万ノードになり重い）
+const lazyPv = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    lazyPv.unobserve(e.target);
+    e.target.innerHTML = preview(ITEMS.find((x) => keyOf(x) === e.target.closest(".card").dataset.key));
+  }
+}, { rootMargin: "800px 0px" });
+
 function render() {
   const list = visible();
   const allLabel = curView === "motion" ? "すべての動き" : "すべての型";
   $("typehead").textContent = (curType === "all" ? allLabel : tabLabels()[curType]) + ` — ${list.length} 件表示`;
+  lazyPv.disconnect();
   $("grid").innerHTML = list.length ? list.map(card).join("") : '<p class="empty">該当する候補はありません</p>';
   if (curView === "motion") MOTION.mount($("grid"));
+  else if (!$("thumbs").checked) $("grid").querySelectorAll(".pvbox").forEach((b) => lazyPv.observe(b));
   renderProgress();
 }
 
@@ -1877,7 +1890,7 @@ const CLAUDE_TASK = `# Claude への依頼：HTML デザインのルールをグ
    - メモは私の好き嫌いの理由なので、トークンより優先して解釈する。
 3. **不採用** の候補から「避けること」をまとめる（不採用に共通するスタイルタグ・トークンの傾向やメモ）。
 4. **保留** はルールにせず、「迷っている案」として短く残す。
-5. **動き** は、採用したものだけを「使ってよい動き」として、向く場面・注意点・実装の要点（CSS。`.md` は見本用のスコープなので外して読む）付きで書く。不採用の動きは使わない。動きはすべて prefers-reduced-motion で止めるか弱める。
+5. **動き** は、採用したものだけを「使ってよい動き」として、向く場面・注意点・実装の要点（CSS。\`.md\` は見本用のスコープなので外して読む）付きで書く。不採用の動きは使わない。動きはすべて prefers-reduced-motion で止めるか弱める。
 6. SKILL.md の frontmatter は \`name: html-design\`、description は「HTML ファイル・ページ・レポート・スライド・ダッシュボード・試作などを作る、またはデザインするときに使う」趣旨にする。
 7. 本文の最後に、元の判定データ（採用・不採用の候補名とメモ）を短い一覧で残す。次回の更新でマージに使う。
 8. 書き終えたら、スキルのパスと、前回からの主な変更点を短く報告する。
